@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Save and recall reusable clipboard snippets.
+
+set -euo pipefail
+
+APP_NAME="clipstash"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_NAME"
+SNIPPET_DIR="$DATA_DIR/snippets"
+
+init_dirs() {
+    mkdir -p "$SNIPPET_DIR"
+}
+
+usage() {
+    cat <<'EOF'
+Usage: clipstash <command> [args]
+
+Commands:
+  save <name>        Save stdin, or current clipboard when stdin is empty.
+  copy <name>        Copy a saved snippet to the clipboard.
+  show <name>        Print a saved snippet.
+  list               List saved snippet names.
+  search <query>     Search saved snippet names and contents.
+  delete <name>      Delete a saved snippet.
+  path <name>        Print a saved snippet file path.
+  help               Show this help.
+
+Examples:
+  clipstash save email-signature
+  printf 'thanks,\nCee' | clipstash save signoff
+  clipstash copy signoff
+EOF
+}
+
+die() {
+    printf '%s\n' "clipstash: $*" >&2
+    exit 1
+}
+
+require_name() {
+    local name="${1:-}"
+    [[ -n "$name" ]] || die "missing snippet name"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] ||
+        die "snippet names may only contain letters, numbers, dots, underscores, and dashes"
+    printf '%s\n' "$name"
+}
+
+snippet_path() {
+    local name
+    name="$(require_name "${1:-}")"
+    printf '%s/%s.txt\n' "$SNIPPET_DIR" "$name"
+}
+
+clipboard_read() {
+    if command -v wl-paste >/dev/null 2>&1; then
+        wl-paste --no-newline
+    elif command -v xclip >/dev/null 2>&1; then
+        xclip -selection clipboard -out
+    elif command -v xsel >/dev/null 2>&1; then
+        xsel --clipboard --output
+    else
+        die "no clipboard reader found; install wl-clipboard, xclip, or xsel"
+    fi
+}
+
+clipboard_write() {
+    if command -v wl-copy >/dev/null 2>&1; then
+        wl-copy
+    elif command -v xclip >/dev/null 2>&1; then
+        xclip -selection clipboard -in
+    elif command -v xsel >/dev/null 2>&1; then
+        xsel --clipboard --input
+    else
+        die "no clipboard writer found; install wl-clipboard, xclip, or xsel"
+    fi
+}
+
+read_input_or_clipboard() {
+    if [[ -t 0 ]]; then
+        clipboard_read
+    else
+        local input
+        input="$(cat)"
+        if [[ -n "$input" ]]; then
+            printf '%s' "$input"
+        else
+            clipboard_read
+        fi
+    fi
+}
+
+save_snippet() {
+    local path
+    path="$(snippet_path "${1:-}")"
+    read_input_or_clipboard > "$path"
+    printf 'Saved %s\n' "$(basename "$path" .txt)"
+}
+
+copy_snippet() {
+    local path
+    path="$(snippet_path "${1:-}")"
+    [[ -f "$path" ]] || die "snippet not found: ${1:-}"
+    clipboard_write < "$path"
+    printf 'Copied %s\n' "$(basename "$path" .txt)"
+}
+
+show_snippet() {
+    local path
+    path="$(snippet_path "${1:-}")"
+    [[ -f "$path" ]] || die "snippet not found: ${1:-}"
+    sed -n '1,$p' "$path"
+}
+
+list_snippets() {
+    find "$SNIPPET_DIR" -maxdepth 1 -type f -name '*.txt' -printf '%f\n' |
+        sed 's/\.txt$//' |
+        sort
+}
+
+search_snippets() {
+    local query="${1:-}"
+    [[ -n "$query" ]] || die "missing search query"
+    grep -RIn -- "$query" "$SNIPPET_DIR" 2>/dev/null || true
+}
+
+delete_snippet() {
+    local path
+    path="$(snippet_path "${1:-}")"
+    [[ -f "$path" ]] || die "snippet not found: ${1:-}"
+    rm -- "$path"
+    printf 'Deleted %s\n' "$(basename "$path" .txt)"
+}
+
+print_path() {
+    snippet_path "${1:-}"
+}
+
+main() {
+    init_dirs
+
+    case "${1:-help}" in
+        save) shift; save_snippet "${1:-}" ;;
+        copy) shift; copy_snippet "${1:-}" ;;
+        show) shift; show_snippet "${1:-}" ;;
+        list) list_snippets ;;
+        search) shift; search_snippets "${1:-}" ;;
+        delete|rm) shift; delete_snippet "${1:-}" ;;
+        path) shift; print_path "${1:-}" ;;
+        help|--help|-h) usage ;;
+        *) usage; return 1 ;;
+    esac
+}
+
+main "$@"
